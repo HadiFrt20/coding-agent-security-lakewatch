@@ -1,0 +1,9 @@
+resources:
+  dashboards:
+    agentsec_governance:
+      display_name: "Agentsec — Coding Agent Governance & Detection"
+      file_path: ../src/dashboard/agentsec-governance.lvdash.json
+      warehouse_id: 3b5ec446db1a348b
+      dataset_catalog: agentsec
+      dataset_schema: gold
+      embed_credentials: false

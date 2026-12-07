@@ -1,0 +1,11 @@
+resources:
+  apps:
+    agentsec_soc:
+      name: agentsec-soc
+      description: "agentsec SOC: Lakewatch signals poll -> alert inbox; demo MCP servers /mcp/docs (S2) and /mcp/repo (S4)"
+      source_code_path: ../src/soc_app
+      resources:
+        - name: sql-warehouse
+          sql_warehouse:
+            id: 3b5ec446db1a348b
+            permission: CAN_USE

@@ -1,0 +1,2374 @@
+{
+  "datasets": [
+    {
+      "name": "ds_usage",
+      "displayName": "Gateway usage (requests)",
+      "queryLines": [
+        "SELECT\n",
+        "  event_time,\n",
+        "  requester,\n",
+        "  CAST(COALESCE(session_metadata.client_session_id, 'unknown') AS STRING) AS session_id,\n",
+        "  COALESCE(session_metadata.coding_agent, 'unknown') AS coding_agent,\n",
+        "  COALESCE(destination_model, 'unknown') AS destination_model,\n",
+        "  COALESCE(session_metadata.smart_router_name, 'none') AS smart_router,\n",
+        "  CAST(status_code AS STRING) AS status_code,\n",
+        "  COALESCE(input_tokens, 0) AS input_tokens,\n",
+        "  COALESCE(output_tokens, 0) AS output_tokens,\n",
+        "  COALESCE(total_tokens, 0) AS total_tokens,\n",
+        "  CASE WHEN size(routing_information.attempts) > 1 THEN 1 ELSE 0 END AS is_fallback\n",
+        "FROM gateway_usage\n",
+        "WHERE service_type <> 'MCP_SERVICE' OR service_type IS NULL\n"
+      ],
+      "columns": [
+        {
+          "displayName": "Sessions",
+          "expression": "COUNT(DISTINCT CASE WHEN `session_id` <> 'unknown' THEN `session_id` END)"
+        },
+        {
+          "displayName": "Users",
+          "expression": "COUNT(DISTINCT `requester`)"
+        },
+        {
+          "displayName": "Requests",
+          "expression": "COUNT(1)"
+        },
+        {
+          "displayName": "Total tokens",
+          "expression": "SUM(`total_tokens`)"
+        },
+        {
+          "displayName": "Fallback requests",
+          "expression": "SUM(`is_fallback`)"
+        },
+        {
+          "displayName": "Smart-routed requests",
+          "expression": "SUM(CASE WHEN `smart_router` <> 'none' THEN 1 ELSE 0 END)"
+        },
+        {
+          "displayName": "Rate limited 429",
+          "expression": "SUM(CASE WHEN `status_code` = '429' THEN 1 ELSE 0 END)"
+        },
+        {
+          "displayName": "Error responses",
+          "expression": "SUM(CASE WHEN CAST(`status_code` AS INT) >= 400 THEN 1 ELSE 0 END)"
+        }
+      ]
+    },
+    {
+      "name": "ds_mcp",
+      "displayName": "MCP tool calls",
+      "queryLines": [
+        "SELECT\n",
+        "  event_time,\n",
+        "  requester,\n",
+        "  mcp_metadata.tool_name AS mcp_tool,\n",
+        "  service_name,\n",
+        "  CAST(status_code AS STRING) AS status_code\n",
+        "FROM gateway_usage\n",
+        "WHERE mcp_metadata.tool_name IS NOT NULL\n"
+      ],
+      "columns": [
+        {
+          "displayName": "Tool calls",
+          "expression": "COUNT(1)"
+        },
+        {
+          "displayName": "Write tool attempts",
+          "expression": "SUM(CASE WHEN `mcp_tool` IN ('merge_pull_request', 'push_files', 'delete_branch') THEN 1 ELSE 0 END)"
+        }
+      ]
+    },
+    {
+      "name": "ds_writes",
+      "displayName": "MCP write-tool attempts",
+      "queryLines": [
+        "SELECT\n",
+        "  event_time,\n",
+        "  requester,\n",
+        "  mcp_metadata.tool_name AS mcp_tool,\n",
+        "  service_name,\n",
+        "  CAST(status_code AS STRING) AS status_code\n",
+        "FROM gateway_usage\n",
+        "WHERE mcp_metadata.tool_name IN ('merge_pull_request', 'push_files', 'delete_branch')\n",
+        "ORDER BY event_time DESC\n",
+        "LIMIT 100\n"
+      ]
+    },
+    {
+      "name": "ds_guardrail",
+      "displayName": "Guardrail decisions",
+      "queryLines": [
+        "SELECT\n",
+        "  event_time,\n",
+        "  p.name AS policy_name,\n",
+        "  p.phase AS policy_phase,\n",
+        "  p.decision AS policy_decision\n",
+        "FROM gateway_usage\n",
+        "LATERAL VIEW explode(model_metadata.gateway_feature_results.service_policies) t AS p\n",
+        "WHERE p.decision IS NOT NULL\n"
+      ],
+      "columns": [
+        {
+          "displayName": "Policy decisions",
+          "expression": "COUNT(1)"
+        }
+      ]
+    },
+    {
+      "name": "ds_signals",
+      "displayName": "Detection signals",
+      "queryLines": [
+        "SELECT\n",
+        "  event_time,\n",
+        "  rule_name,\n",
+        "  severity,\n",
+        "  atlas_technique,\n",
+        "  user_name,\n",
+        "  session_id,\n",
+        "  summary\n",
+        "FROM detection_signals\n"
+      ],
+      "columns": [
+        {
+          "displayName": "Signals",
+          "expression": "COUNT(1)"
+        },
+        {
+          "displayName": "Critical signals",
+          "expression": "SUM(CASE WHEN `severity` = 'Critical' THEN 1 ELSE 0 END)"
+        },
+        {
+          "displayName": "Distinct sessions",
+          "expression": "COUNT(DISTINCT `session_id`)"
+        }
+      ]
+    },
+    {
+      "name": "ds_killchain",
+      "displayName": "Kill-chain correlations",
+      "queryLines": [
+        "SELECT\n",
+        "  event_time,\n",
+        "  severity,\n",
+        "  user_name,\n",
+        "  session_id,\n",
+        "  summary\n",
+        "FROM detection_signals\n",
+        "WHERE rule_name = 'agentsec_corr_killchain'\n",
+        "ORDER BY event_time DESC\n",
+        "LIMIT 50\n"
+      ]
+    },
+    {
+      "name": "ds_alerts",
+      "displayName": "Alert deliveries",
+      "queryLines": [
+        "SELECT\n",
+        "  received_at,\n",
+        "  severity,\n",
+        "  rule_name,\n",
+        "  atlas_technique,\n",
+        "  `user` AS user_name,\n",
+        "  session_id,\n",
+        "  summary\n",
+        "FROM alert_deliveries\n"
+      ],
+      "columns": [
+        {
+          "displayName": "Alerts delivered",
+          "expression": "COUNT(1)"
+        },
+        {
+          "displayName": "Critical alerts",
+          "expression": "SUM(CASE WHEN `severity` = 'Critical' THEN 1 ELSE 0 END)"
+        },
+        {
+          "displayName": "Users with alerts",
+          "expression": "COUNT(DISTINCT `user_name`)"
+        }
+      ]
+    },
+    {
+      "name": "ds_alert_feed",
+      "displayName": "Latest alerts",
+      "queryLines": [
+        "SELECT\n",
+        "  received_at,\n",
+        "  severity,\n",
+        "  rule_name,\n",
+        "  atlas_technique,\n",
+        "  `user` AS user_name,\n",
+        "  session_id,\n",
+        "  summary\n",
+        "FROM alert_deliveries\n",
+        "ORDER BY received_at DESC\n",
+        "LIMIT 50\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "agent_usage",
+      "displayName": "a) Agent usage",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "hdr-usage",
+            "multilineTextboxSpec": {
+              "lines": [
+                "# a) Agent usage"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "sub-usage",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Who runs which coding agent, on which models. Tokens are a cost proxy (not billed $). Source: system.ai_gateway.usage via gold.gateway_usage."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-sessions",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "daily(event_time)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_time`)"
+                    },
+                    {
+                      "name": "measure(Sessions)",
+                      "expression": "MEASURE(`Sessions`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Sessions)",
+                  "displayName": "Sessions"
+                },
+                "period": {
+                  "fieldName": "daily(event_time)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Sessions"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-users",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "measure(Users)",
+                      "expression": "MEASURE(`Users`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Users)",
+                  "displayName": "Users"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Users"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-requests",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "daily(event_time)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_time`)"
+                    },
+                    {
+                      "name": "measure(Requests)",
+                      "expression": "MEASURE(`Requests`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Requests)",
+                  "displayName": "Requests"
+                },
+                "period": {
+                  "fieldName": "daily(event_time)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Requests"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-tokens",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "daily(event_time)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_time`)"
+                    },
+                    {
+                      "name": "measure(Total tokens)",
+                      "expression": "MEASURE(`Total tokens`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Total tokens)",
+                  "displayName": "Total tokens"
+                },
+                "period": {
+                  "fieldName": "daily(event_time)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Tokens (cost proxy)"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "chart-requests-daily",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "daily(event_time)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_time`)"
+                    },
+                    {
+                      "name": "coding_agent",
+                      "expression": "`coding_agent`"
+                    },
+                    {
+                      "name": "measure(Requests)",
+                      "expression": "MEASURE(`Requests`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "frame": {
+                "showTitle": true,
+                "title": "Requests per day by coding agent"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "daily(event_time)",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Day"
+                },
+                "y": {
+                  "fieldName": "measure(Requests)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Requests"
+                },
+                "color": {
+                  "fieldName": "coding_agent",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "coding_agent"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "chart-tokens-model",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "destination_model",
+                      "expression": "`destination_model`"
+                    },
+                    {
+                      "name": "measure(Total tokens)",
+                      "expression": "MEASURE(`Total tokens`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Tokens by destination model (cost proxy)"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "destination_model",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "destination_model"
+                },
+                "y": {
+                  "fieldName": "measure(Total tokens)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Total tokens"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 5,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "table-routing",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "destination_model",
+                      "expression": "`destination_model`"
+                    },
+                    {
+                      "name": "smart_router",
+                      "expression": "`smart_router`"
+                    },
+                    {
+                      "name": "measure(Requests)",
+                      "expression": "MEASURE(`Requests`)"
+                    },
+                    {
+                      "name": "measure(Fallback requests)",
+                      "expression": "MEASURE(`Fallback requests`)"
+                    },
+                    {
+                      "name": "measure(Total tokens)",
+                      "expression": "MEASURE(`Total tokens`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "destination_model",
+                    "displayName": "Destination model"
+                  },
+                  {
+                    "fieldName": "smart_router",
+                    "displayName": "Smart router"
+                  },
+                  {
+                    "fieldName": "measure(Requests)",
+                    "displayName": "Requests"
+                  },
+                  {
+                    "fieldName": "measure(Fallback requests)",
+                    "displayName": "Fallback requests"
+                  },
+                  {
+                    "fieldName": "measure(Total tokens)",
+                    "displayName": "Tokens (cost proxy)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Routing and fallbacks by destination model"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 12,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-fallbacks",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "measure(Fallback requests)",
+                      "expression": "MEASURE(`Fallback requests`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Fallback requests)",
+                  "displayName": "Fallback requests"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Requests with fallback"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 17,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-smart",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "measure(Smart-routed requests)",
+                      "expression": "MEASURE(`Smart-routed requests`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Smart-routed requests)",
+                  "displayName": "Smart-routed requests"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Smart-routed requests"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 17,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "chart-sessions-agent",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "coding_agent",
+                      "expression": "`coding_agent`"
+                    },
+                    {
+                      "name": "measure(Sessions)",
+                      "expression": "MEASURE(`Sessions`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Sessions by coding agent"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "coding_agent",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "coding_agent"
+                },
+                "y": {
+                  "fieldName": "measure(Sessions)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Sessions"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 17,
+            "width": 6,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "gateway_controls",
+      "displayName": "b) Gateway controls",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "hdr-controls",
+            "multilineTextboxSpec": {
+              "lines": [
+                "# b) Gateway controls"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "sub-controls",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Status codes, rate limits, guardrail decisions, MCP tool calls and write-tool attempts. Guardrail decisions come from gateway_usage model_metadata (empty until guardrails are enabled on the model service). Blocks in traces need the unified trace table, which does not exist yet."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-429",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "measure(Rate limited 429)",
+                      "expression": "MEASURE(`Rate limited 429`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Rate limited 429)",
+                  "displayName": "Rate limited 429"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Rate-limited (429)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-errors",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "measure(Error responses)",
+                      "expression": "MEASURE(`Error responses`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Error responses)",
+                  "displayName": "Error responses"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Error responses (4xx/5xx)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-tool-calls",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_mcp",
+                  "fields": [
+                    {
+                      "name": "measure(Tool calls)",
+                      "expression": "MEASURE(`Tool calls`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Tool calls)",
+                  "displayName": "Tool calls"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "MCP tool calls"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-write-attempts",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_mcp",
+                  "fields": [
+                    {
+                      "name": "measure(Write tool attempts)",
+                      "expression": "MEASURE(`Write tool attempts`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Write tool attempts)",
+                  "displayName": "Write tool attempts"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Write-tool attempts"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "chart-status",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "status_code",
+                      "expression": "`status_code`"
+                    },
+                    {
+                      "name": "measure(Requests)",
+                      "expression": "MEASURE(`Requests`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Requests by HTTP status code"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "status_code",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "status_code"
+                },
+                "y": {
+                  "fieldName": "measure(Requests)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Requests"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "chart-guardrail",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_guardrail",
+                  "fields": [
+                    {
+                      "name": "policy_name",
+                      "expression": "`policy_name`"
+                    },
+                    {
+                      "name": "policy_decision",
+                      "expression": "`policy_decision`"
+                    },
+                    {
+                      "name": "measure(Policy decisions)",
+                      "expression": "MEASURE(`Policy decisions`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Guardrail decisions by policy"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "policy_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "policy_name"
+                },
+                "y": {
+                  "fieldName": "measure(Policy decisions)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Policy decisions"
+                },
+                "color": {
+                  "fieldName": "policy_decision",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "DENY",
+                        "color": "#FF7E5C"
+                      },
+                      {
+                        "value": "ASK",
+                        "color": "#E69F00"
+                      },
+                      {
+                        "value": "MASK",
+                        "color": "#CC79A7"
+                      },
+                      {
+                        "value": "ALLOW",
+                        "color": "#009E73"
+                      }
+                    ]
+                  },
+                  "displayName": "policy_decision"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 5,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "chart-mcp-tools",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_mcp",
+                  "fields": [
+                    {
+                      "name": "mcp_tool",
+                      "expression": "`mcp_tool`"
+                    },
+                    {
+                      "name": "measure(Tool calls)",
+                      "expression": "MEASURE(`Tool calls`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "MCP tool calls by tool"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "mcp_tool",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "mcp_tool"
+                },
+                "y": {
+                  "fieldName": "measure(Tool calls)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Tool calls"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "table-writes",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_writes",
+                  "fields": [
+                    {
+                      "name": "event_time",
+                      "expression": "`event_time`"
+                    },
+                    {
+                      "name": "requester",
+                      "expression": "`requester`"
+                    },
+                    {
+                      "name": "mcp_tool",
+                      "expression": "`mcp_tool`"
+                    },
+                    {
+                      "name": "service_name",
+                      "expression": "`service_name`"
+                    },
+                    {
+                      "name": "status_code",
+                      "expression": "`status_code`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "event_time",
+                    "displayName": "Time"
+                  },
+                  {
+                    "fieldName": "requester",
+                    "displayName": "Requester"
+                  },
+                  {
+                    "fieldName": "mcp_tool",
+                    "displayName": "Write tool"
+                  },
+                  {
+                    "fieldName": "service_name",
+                    "displayName": "MCP service"
+                  },
+                  {
+                    "fieldName": "status_code",
+                    "displayName": "HTTP status"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Write-tool attempts (latest 100)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 11,
+            "width": 6,
+            "height": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "detections",
+      "displayName": "c) Detections",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "hdr-detect",
+            "multilineTextboxSpec": {
+              "lines": [
+                "# c) Detections"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "sub-detect",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Lakewatch signals from agentsec rules. Stage rules S1-S4, correlation rule for kill chains. Source: gold.detection_signals (view over the Lakewatch signals table). Empty until stage rules fire."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-signals",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_signals",
+                  "fields": [
+                    {
+                      "name": "measure(Signals)",
+                      "expression": "MEASURE(`Signals`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Signals)",
+                  "displayName": "Signals"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Signals"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-critical",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_signals",
+                  "fields": [
+                    {
+                      "name": "measure(Critical signals)",
+                      "expression": "MEASURE(`Critical signals`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Critical signals)",
+                  "displayName": "Critical signals"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Critical signals"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-sessions-sig",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_signals",
+                  "fields": [
+                    {
+                      "name": "measure(Distinct sessions)",
+                      "expression": "MEASURE(`Distinct sessions`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Distinct sessions)",
+                  "displayName": "Distinct sessions"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Sessions with signals"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "chart-signals-daily",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_signals",
+                  "fields": [
+                    {
+                      "name": "daily(event_time)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_time`)"
+                    },
+                    {
+                      "name": "rule_name",
+                      "expression": "`rule_name`"
+                    },
+                    {
+                      "name": "measure(Signals)",
+                      "expression": "MEASURE(`Signals`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "frame": {
+                "showTitle": true,
+                "title": "Signals over time by rule"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "daily(event_time)",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Day"
+                },
+                "y": {
+                  "fieldName": "measure(Signals)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Signals"
+                },
+                "color": {
+                  "fieldName": "rule_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "rule_name"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 8,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "chart-severity",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_signals",
+                  "fields": [
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "measure(Signals)",
+                      "expression": "MEASURE(`Signals`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Signals by severity"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "severity",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "severity"
+                },
+                "y": {
+                  "fieldName": "measure(Signals)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Signals"
+                },
+                "color": {
+                  "fieldName": "severity",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Critical",
+                        "color": "#FF7E5C"
+                      },
+                      {
+                        "value": "High",
+                        "color": "#E69F00"
+                      },
+                      {
+                        "value": "Medium",
+                        "color": "#56B4E9"
+                      },
+                      {
+                        "value": "Low",
+                        "color": "#999999"
+                      }
+                    ]
+                  },
+                  "displayName": "severity"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 5,
+            "width": 4,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "table-atlas",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_signals",
+                  "fields": [
+                    {
+                      "name": "atlas_technique",
+                      "expression": "`atlas_technique`"
+                    },
+                    {
+                      "name": "rule_name",
+                      "expression": "`rule_name`"
+                    },
+                    {
+                      "name": "measure(Signals)",
+                      "expression": "MEASURE(`Signals`)"
+                    },
+                    {
+                      "name": "measure(Critical signals)",
+                      "expression": "MEASURE(`Critical signals`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "atlas_technique",
+                    "displayName": "ATLAS technique"
+                  },
+                  {
+                    "fieldName": "rule_name",
+                    "displayName": "Rule"
+                  },
+                  {
+                    "fieldName": "measure(Signals)",
+                    "displayName": "Signals"
+                  },
+                  {
+                    "fieldName": "measure(Critical signals)",
+                    "displayName": "Critical"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "ATLAS technique breakdown"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "chart-atlas",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_signals",
+                  "fields": [
+                    {
+                      "name": "atlas_technique",
+                      "expression": "`atlas_technique`"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "measure(Signals)",
+                      "expression": "MEASURE(`Signals`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Signals by ATLAS technique"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "atlas_technique",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "atlas_technique"
+                },
+                "y": {
+                  "fieldName": "measure(Signals)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Signals"
+                },
+                "color": {
+                  "fieldName": "severity",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Critical",
+                        "color": "#FF7E5C"
+                      },
+                      {
+                        "value": "High",
+                        "color": "#E69F00"
+                      },
+                      {
+                        "value": "Medium",
+                        "color": "#56B4E9"
+                      },
+                      {
+                        "value": "Low",
+                        "color": "#999999"
+                      }
+                    ]
+                  },
+                  "displayName": "severity"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 11,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "table-killchain",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_killchain",
+                  "fields": [
+                    {
+                      "name": "event_time",
+                      "expression": "`event_time`"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "user_name",
+                      "expression": "`user_name`"
+                    },
+                    {
+                      "name": "session_id",
+                      "expression": "`session_id`"
+                    },
+                    {
+                      "name": "summary",
+                      "expression": "`summary`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "event_time",
+                    "displayName": "Time"
+                  },
+                  {
+                    "fieldName": "severity",
+                    "displayName": "Severity"
+                  },
+                  {
+                    "fieldName": "user_name",
+                    "displayName": "User"
+                  },
+                  {
+                    "fieldName": "session_id",
+                    "displayName": "Session"
+                  },
+                  {
+                    "fieldName": "summary",
+                    "displayName": "Correlation summary"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Latest kill-chain correlations"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 17,
+            "width": 12,
+            "height": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "response",
+      "displayName": "d) Response",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "hdr-response",
+            "multilineTextboxSpec": {
+              "lines": [
+                "# d) Response"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "sub-response",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Alerts delivered by Lakewatch to the agentsec-soc App (alert_deliveries). Empty until the App writes deliveries."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-alerts",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_alerts",
+                  "fields": [
+                    {
+                      "name": "measure(Alerts delivered)",
+                      "expression": "MEASURE(`Alerts delivered`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Alerts delivered)",
+                  "displayName": "Alerts delivered"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Alerts delivered"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-alerts-critical",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_alerts",
+                  "fields": [
+                    {
+                      "name": "measure(Critical alerts)",
+                      "expression": "MEASURE(`Critical alerts`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Critical alerts)",
+                  "displayName": "Critical alerts"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Critical alerts"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi-alert-users",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_alerts",
+                  "fields": [
+                    {
+                      "name": "measure(Users with alerts)",
+                      "expression": "MEASURE(`Users with alerts`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(Users with alerts)",
+                  "displayName": "Users with alerts"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Users with alerts"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "chart-alerts-daily",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_alerts",
+                  "fields": [
+                    {
+                      "name": "daily(received_at)",
+                      "expression": "DATE_TRUNC(\"DAY\", `received_at`)"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "measure(Alerts delivered)",
+                      "expression": "MEASURE(`Alerts delivered`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "frame": {
+                "showTitle": true,
+                "title": "Alerts over time by severity"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "daily(received_at)",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Day"
+                },
+                "y": {
+                  "fieldName": "measure(Alerts delivered)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Alerts delivered"
+                },
+                "color": {
+                  "fieldName": "severity",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Critical",
+                        "color": "#FF7E5C"
+                      },
+                      {
+                        "value": "High",
+                        "color": "#E69F00"
+                      },
+                      {
+                        "value": "Medium",
+                        "color": "#56B4E9"
+                      },
+                      {
+                        "value": "Low",
+                        "color": "#999999"
+                      }
+                    ]
+                  },
+                  "displayName": "severity"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 8,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "chart-alerts-atlas",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_alerts",
+                  "fields": [
+                    {
+                      "name": "atlas_technique",
+                      "expression": "`atlas_technique`"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "measure(Alerts delivered)",
+                      "expression": "MEASURE(`Alerts delivered`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Alerts by ATLAS technique"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "atlas_technique",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "atlas_technique"
+                },
+                "y": {
+                  "fieldName": "measure(Alerts delivered)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Alerts delivered"
+                },
+                "color": {
+                  "fieldName": "severity",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Critical",
+                        "color": "#FF7E5C"
+                      },
+                      {
+                        "value": "High",
+                        "color": "#E69F00"
+                      },
+                      {
+                        "value": "Medium",
+                        "color": "#56B4E9"
+                      },
+                      {
+                        "value": "Low",
+                        "color": "#999999"
+                      }
+                    ]
+                  },
+                  "displayName": "severity"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 5,
+            "width": 4,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "table-alert-feed",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_alert_feed",
+                  "fields": [
+                    {
+                      "name": "received_at",
+                      "expression": "`received_at`"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "rule_name",
+                      "expression": "`rule_name`"
+                    },
+                    {
+                      "name": "atlas_technique",
+                      "expression": "`atlas_technique`"
+                    },
+                    {
+                      "name": "user_name",
+                      "expression": "`user_name`"
+                    },
+                    {
+                      "name": "session_id",
+                      "expression": "`session_id`"
+                    },
+                    {
+                      "name": "summary",
+                      "expression": "`summary`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "received_at",
+                    "displayName": "Received"
+                  },
+                  {
+                    "fieldName": "severity",
+                    "displayName": "Severity"
+                  },
+                  {
+                    "fieldName": "rule_name",
+                    "displayName": "Rule"
+                  },
+                  {
+                    "fieldName": "atlas_technique",
+                    "displayName": "ATLAS"
+                  },
+                  {
+                    "fieldName": "user_name",
+                    "displayName": "User"
+                  },
+                  {
+                    "fieldName": "session_id",
+                    "displayName": "Session"
+                  },
+                  {
+                    "fieldName": "summary",
+                    "displayName": "Summary"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Latest alerts (50)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 12,
+            "height": 7
+          }
+        }
+      ]
+    },
+    {
+      "name": "filters",
+      "displayName": "Filters",
+      "pageType": "PAGE_TYPE_GLOBAL_FILTERS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "filter-date",
+            "queries": [
+              {
+                "name": "f_ds_usage",
+                "query": {
+                  "datasetName": "ds_usage",
+                  "fields": [
+                    {
+                      "name": "event_time",
+                      "expression": "`event_time`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "f_ds_mcp",
+                "query": {
+                  "datasetName": "ds_mcp",
+                  "fields": [
+                    {
+                      "name": "event_time",
+                      "expression": "`event_time`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "f_ds_writes",
+                "query": {
+                  "datasetName": "ds_writes",
+                  "fields": [
+                    {
+                      "name": "event_time",
+                      "expression": "`event_time`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "f_ds_guardrail",
+                "query": {
+                  "datasetName": "ds_guardrail",
+                  "fields": [
+                    {
+                      "name": "event_time",
+                      "expression": "`event_time`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "f_ds_signals",
+                "query": {
+                  "datasetName": "ds_signals",
+                  "fields": [
+                    {
+                      "name": "event_time",
+                      "expression": "`event_time`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "f_ds_killchain",
+                "query": {
+                  "datasetName": "ds_killchain",
+                  "fields": [
+                    {
+                      "name": "event_time",
+                      "expression": "`event_time`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "f_ds_alerts",
+                "query": {
+                  "datasetName": "ds_alerts",
+                  "fields": [
+                    {
+                      "name": "received_at",
+                      "expression": "`received_at`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "f_ds_alert_feed",
+                "query": {
+                  "datasetName": "ds_alert_feed",
+                  "fields": [
+                    {
+                      "name": "received_at",
+                      "expression": "`received_at`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "event_time",
+                    "queryName": "f_ds_usage"
+                  },
+                  {
+                    "fieldName": "event_time",
+                    "queryName": "f_ds_mcp"
+                  },
+                  {
+                    "fieldName": "event_time",
+                    "queryName": "f_ds_writes"
+                  },
+                  {
+                    "fieldName": "event_time",
+                    "queryName": "f_ds_guardrail"
+                  },
+                  {
+                    "fieldName": "event_time",
+                    "queryName": "f_ds_signals"
+                  },
+                  {
+                    "fieldName": "event_time",
+                    "queryName": "f_ds_killchain"
+                  },
+                  {
+                    "fieldName": "received_at",
+                    "queryName": "f_ds_alerts"
+                  },
+                  {
+                    "fieldName": "received_at",
+                    "queryName": "f_ds_alert_feed"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Date range (event time)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 2
+          }
+        }
+      ]
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "canvasBackgroundColor": {
+        "light": "#FCFCFC",
+        "dark": "#1F272D"
+      },
+      "widgetBackgroundColor": {
+        "light": "#FFFFFF",
+        "dark": "#11171C"
+      },
+      "widgetBorderColor": {
+        "light": "#FFFFFF",
+        "dark": "#11171C"
+      },
+      "fontColor": {
+        "light": "#11171C",
+        "dark": "#E8ECF0"
+      },
+      "selectionColor": {
+        "light": "#0072B2",
+        "dark": "#56B4E9"
+      },
+      "visualizationColors": [
+        "#0072B2",
+        "#E69F00",
+        "#009E73",
+        "#CC79A7",
+        "#56B4E9",
+        "#F0E442",
+        "#999999"
+      ],
+      "widgetHeaderAlignment": "LEFT"
+    }
+  }
+}

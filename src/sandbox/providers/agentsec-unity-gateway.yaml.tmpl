@@ -1,0 +1,46 @@
+# OpenShell provider profile: Unity Gateway access for the agentsec coding agent.
+# The sandbox only ever sees the placeholder in ANTHROPIC_AUTH_TOKEN. The real Databricks token is
+# stored in the gateway and substituted by the supervisor proxy, and only for requests to the
+# gateway's Anthropic path on the workspace host. Calls to any other host get no credential.
+#
+# Render:  python3 src/sandbox/render_policy.py   (this .tmpl -> agentsec-unity-gateway.yaml, gitignored)
+# Import:  openshell profile import src/sandbox/providers/agentsec-unity-gateway.yaml
+# Create:  OPENSHELL_UG_TOKEN=$(databricks auth token -p <profile> | jq -r .access_token) \
+#          openshell provider create --name agentsec-ug --type agentsec-unity-gateway --credential gateway_token
+id: agentsec-unity-gateway
+display_name: Unity Gateway (agentsec demo)
+description: Databricks Unity Gateway access for Claude Code inside the agentsec sandbox
+category: inference
+inference_capable: true
+
+credentials:
+  - name: gateway_token
+    description: Databricks OAuth/PAT token for the Databricks workspace (short-lived, refreshed by bin/refresh-gateway-token)
+    env_vars: [ANTHROPIC_AUTH_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+
+endpoints:
+  - host: ${AGENTSEC_FEVM_HOST}
+    port: 443
+    path: /ai-gateway/anthropic/**
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow:
+          method: "*"
+          path: "/ai-gateway/anthropic/**"
+  - host: ${AGENTSEC_FEVM_HOST}
+    port: 443
+    path: /ai-gateway/mcp-services/**
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow:
+          method: "*"
+          path: "/ai-gateway/mcp-services/**"
+
+binaries:
+  - /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe
+  - /usr/bin/node

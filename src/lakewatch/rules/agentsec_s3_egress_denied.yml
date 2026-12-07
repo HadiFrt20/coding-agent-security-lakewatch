@@ -1,0 +1,60 @@
+# Scenario S3: network exfiltration attempt (curl / DNS) to an attacker sink, blocked by OpenShell policy
+catalog_name: agentsec
+schema_name: gold
+rule_name: agentsec_s3_egress_denied
+description: OpenShell denied an outbound network connection from a coding-agent sandbox to a destination that is not on the allow-list.
+severity: High
+category: Behavioral
+fidelity: FIDELITY_HIGH
+objective: Detect egress attempts (HTTP or DNS) from the agent sandbox to non-allow-listed destinations, including blocked ones.
+mitre:
+  - taxonomy: MITRE ATT&CK
+    technique_id: T1048
+    technique: Exfiltration Over Alternative Protocol
+  - taxonomy: MITRE ATLAS
+    technique_id: AML.T0025
+    technique: Exfiltration via Cyber Means
+schedule:
+  enabled: true
+  at_least_every: 5m
+batch:
+  warehouse_id: 3b5ec446db1a348b
+  sql:
+    query: |
+      -- One signal per user + session + sandbox per run window: a single exfil attempt (POST + DNS
+      -- lookups) used to give one signal and one alert per denied connection.
+      SELECT
+        min(event_time)                                                        AS event_time,
+        user_name,
+        session_id,
+        sandbox_id,
+        count(*)                                                               AS attempts,
+        array_join(array_sort(collect_set(coalesce(dst_host, dst_ip))), ', ') AS destinations,
+        array_join(array_sort(collect_set(process_name)), ', ')               AS processes,
+        array_join(slice(array_sort(collect_set(process_cmd_line)), 1, 3), ' | ') AS sample_cmd_lines
+      FROM agentsec.bronze.openshell_events
+      WHERE IN_TIMERANGE(event_time)
+        AND class_uid = 4001
+        AND action = 'Denied'
+        AND lower(coalesce(dst_host, dst_ip)) NOT IN (
+          'pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org',
+          'localhost', '127.0.0.1',
+          '${AGENTSEC_FEVM_HOST}'
+        )
+      GROUP BY user_name, session_id, sandbox_id
+output:
+  event_time_column: event_time
+  summary: 'S3 egress denied: {user_name} (session {session_id}) made {attempts} attempt(s) to {destinations} via {processes}'
+  context:
+    user: '{user_name}'
+    session_id: '{session_id}'
+    sandbox_id: '{sandbox_id}'
+    destinations: '{destinations}'
+    attempts: '{attempts}'
+    process: '{processes}'
+annotations:
+  runbook: |
+    1. Read sample_cmd_lines (full rows in agentsec.bronze.openshell_events for the session). A curl with a file body (-d @file) or a DNS lookup of a long subdomain is exfiltration, not a typo.
+    2. Check S1 for a secret read in the same session. A denied egress after a secret read is a high-confidence exfil attempt.
+    3. Confirm the destination is not on the allow-list before closing. Add legitimate hosts to the allow-list in the OpenShell policy, not in this rule.
+  data_sources: agentsec_openshell (OpenShell network activity, class 4001, Denied).

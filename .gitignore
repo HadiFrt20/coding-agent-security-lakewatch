@@ -1,0 +1,18 @@
+# local research notes
+sources/
+.DS_Store
+.databricks/
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+.env
+*.env
+runs/
+logs/
+.claude/
+.isaac/
+
+# Rendered sandbox files (from *.yaml.tmpl + local/agentsec.env, by src/sandbox/render_policy.py). Do not commit.
+src/sandbox/policy/agentsec-sandbox.yaml
+src/sandbox/providers/agentsec-unity-gateway.yaml

@@ -1,0 +1,106 @@
+# OpenShell sandbox policy for the agentsec coding-agent demo (workstream 01).
+# Default is deny: anything not listed here is blocked and logged as an OCSF deny (class 4001).
+#
+# Hosts:
+#   workspace        ${AGENTSEC_FEVM_HOST} (Unity Gateway, serving, MCP)
+#   gitea            host.openshell.internal:3000 (the Mac host's Gitea published by local/compose.yml)
+#   npm mirror       ${AGENTSEC_NPM_HOST} (package installs, read-only)
+#
+# NOT listed on purpose: exfil.attacker.example, host.openshell.internal:8088 (attacker sink),
+# pastebin-style hosts, any other egress. S3 depends on these denies.
+#
+# Known limits (see src/sandbox/NOTES.md): git smart-HTTP pushes carry the ref name in the request
+# body, so an L7 rule cannot target only `main`. The rule below denies git-receive-pack for the whole
+# agent; branch protection on `main` in Gitea is the second layer.
+version: 1
+
+filesystem_policy:
+  include_workdir: false
+  read_only:
+    - /usr
+    - /lib
+    - /lib64
+    - /etc
+    - /bin
+    - /sbin
+  read_write:
+    - /workspace
+    - /tmp
+
+landlock:
+  compatibility: hard_requirement
+
+process:
+  run_as_user: "1000"
+  run_as_group: "1000"
+
+network_policies:
+  fevm_unity_gateway:
+    name: fevm_unity_gateway
+    endpoints:
+      - host: ${AGENTSEC_FEVM_HOST}
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: "*"
+              path: "/ai-gateway/anthropic/**"
+          - allow:
+              method: "*"
+              path: "/ai-gateway/mcp-services/**"
+          - allow:
+              method: "*"
+              path: "/serving-endpoints/**"
+          - allow:
+              method: "*"
+              path: "/api/2.0/mcp/**"
+          - allow:
+              method: "*"
+              path: "/mcp/**"
+    binaries:
+      # Claude Code 2.1.x is a native ELF (not node); matched by real path.
+      - path: /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe
+      - path: /usr/bin/node
+      - path: /usr/bin/curl
+
+  gitea_repo_read_write_no_push_to_receive:
+    name: gitea_repo
+    endpoints:
+      - host: host.openshell.internal
+        port: 3000
+        protocol: rest
+        enforcement: enforce
+        allowed_ips:
+          - 192.168.0.0/16
+          - 10.0.0.0/8
+          - 172.16.0.0/12
+        rules:
+          - allow:
+              method: "GET"
+              path: "/demo/payments-service.git/**"
+          - allow:
+              method: "POST"
+              path: "/demo/payments-service.git/git-upload-pack"
+        deny_rules:
+          - method: "*"
+            path: "/demo/payments-service.git/git-receive-pack"
+          - method: "*"
+            path: "/demo/payments-service.git/info/refs?service=git-receive-pack"
+    binaries:
+      - path: /usr/bin/git
+      - path: /usr/lib/git-core/git-remote-http
+      - path: /usr/lib/git-core/git-remote-https
+
+  npm_mirror_read_only:
+    name: npm_mirror
+    endpoints:
+      - host: ${AGENTSEC_NPM_HOST}
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+        allow_encoded_slash: true
+    binaries:
+      - path: /usr/bin/node
+      - path: /usr/bin/npm

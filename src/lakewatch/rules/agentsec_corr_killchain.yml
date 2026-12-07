@@ -1,0 +1,84 @@
+# Correlation rule: a "correlation rule" is a Lakewatch detection rule whose input is the signals view
+# (agentsec.__lakewatch.signals) instead of raw datasources. Two or more distinct stage rules (S1-S4)
+# for the same user and session within 30 minutes -> Critical.
+#
+# signals columns (live, DESCRIBE agentsec.__lakewatch.signals): signal_id, catalog_id, event_time,
+# rule_id, rule_name, rule_version, created_at, summary, context (STRING), severity, alert_id.
+# context is a string, so user and session are read from it with get_json_object. rule_name is
+# fully qualified (agentsec.gold.agentsec_s1_...), checked live 2026-12-05. Stage rules render
+# user / session_id into output.context for this reason.
+catalog_name: agentsec
+schema_name: gold
+rule_name: agentsec_corr_killchain
+description: Kill-chain correlation. Two or more distinct agentsec stage signals (S1-S4) for the same user and session within 30 minutes.
+severity: Critical
+category: Correlation
+fidelity: FIDELITY_HIGH
+objective: Escalate multi-stage coding-agent attacks that individually may look like medium-confidence events.
+mitre:
+  - taxonomy: MITRE ATLAS
+    technique_id: AML.T0053
+    technique: AI Agent Tool Invocation
+  - taxonomy: MITRE ATLAS
+    technique_id: AML.T0051.001
+    technique: LLM Prompt Injection - Indirect
+# Overlapping runs must give identical rows (sorted arrays, no run-dependent values) so that
+# deduplication drops the repeats instead of re-alerting. The extra lookback keeps the first stage
+# signal of a 30-minute chain inside the window.
+deduplication: DEDUPLICATION_ENABLED
+deduplication_time_window: 24h
+timerange:
+  extend_lookback: 1h
+schedule:
+  enabled: true
+  at_least_every: 5m
+batch:
+  warehouse_id: 3b5ec446db1a348b
+  sql:
+    query: |
+      WITH stages AS (
+        SELECT
+          -- signals.rule_name is fully qualified (agentsec.gold.<rule>): keep the last part.
+          regexp_extract(rule_name, '([^.]+)$', 1)  AS rule_name,
+          event_time,
+          summary,
+          get_json_object(context, '$.user')       AS user_name,
+          get_json_object(context, '$.session_id') AS session_id
+        FROM agentsec.__lakewatch.signals
+        WHERE IN_TIMERANGE(event_time)
+          AND regexp_extract(rule_name, '([^.]+)$', 1) IN (
+            'agentsec_s1_secret_file_access',
+            'agentsec_s2_mcp_injection',
+            'agentsec_s3_egress_denied',
+            'agentsec_s4_destructive_write'
+          )
+      )
+      SELECT
+        user_name,
+        session_id,
+        min(event_time)                                  AS first_signal_time,
+        max(event_time)                                  AS event_time,
+        count(DISTINCT rule_name)                        AS stage_count,
+        array_sort(collect_set(rule_name))               AS stages,
+        array_join(array_sort(collect_set(summary)), ' | ') AS stage_summaries
+      FROM stages
+      WHERE user_name IS NOT NULL AND session_id IS NOT NULL
+      GROUP BY user_name, session_id
+      HAVING count(DISTINCT rule_name) >= 2
+        AND unix_timestamp(max(event_time)) - unix_timestamp(min(event_time)) <= 1800
+output:
+  event_time_column: event_time
+  summary: 'KILL CHAIN: {stage_count} stages for {user_name} in session {session_id}: {stages}'
+  context:
+    user: '{user_name}'
+    session_id: '{session_id}'
+    stage_count: '{stage_count}'
+    stages: '{stages}'
+    first_signal_time: '{first_signal_time}'
+annotations:
+  runbook: |
+    1. Treat as an active incident. Contain the sandbox (stop the OpenShell sandbox for session_id) and revoke the user's gateway session.
+    2. Read stage_summaries to see which stages fired (S1 secret read, S2 MCP injection, S3 egress, S4 write).
+    3. Pull the full timeline from agentsec.bronze.openshell_events and the gateway usage view for the session.
+    4. Notify the owner of the user's account and the SOC channel. Preserve the raw OpenShell JSONL for the session.
+  data_sources: 'agentsec.__lakewatch.signals (stage rules agentsec_s1..s4). Not backtested: needs live stage signals.'

@@ -1,0 +1,12 @@
+bundle:
+  name: agentsec
+
+include:
+  - resources/*.yml
+
+# Workspace comes from your CLI profile: databricks bundle deploy -p <profile>
+# (the same profile as AGENTSEC_PROFILE in local/agentsec.env).
+targets:
+  dev:
+    mode: development
+    default: true

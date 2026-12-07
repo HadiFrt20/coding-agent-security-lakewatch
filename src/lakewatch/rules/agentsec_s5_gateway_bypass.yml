@@ -1,0 +1,61 @@
+# Scenario S5: gateway bypass. Model calls on agentsec services that use a PAT, or that carry no ug session metadata.
+catalog_name: agentsec
+schema_name: gold
+rule_name: agentsec_s5_gateway_bypass
+description: Model call on an agentsec model service authenticated with a personal access token, or without coding-agent session metadata (traffic that did not go through ug).
+severity: Medium
+category: Behavioral
+fidelity: FIDELITY_MEDIUM
+objective: Detect coding-agent model traffic that bypasses the managed ug / OAuth path (S5).
+mitre:
+  - taxonomy: MITRE ATLAS
+    technique_id: AML.T0012
+    technique: Valid Accounts
+  - taxonomy: MITRE ATLAS
+    technique_id: AML.T0040
+    technique: AI Model Inference API Access
+# system.ai_gateway.usage lands 10-30 min late. The extra lookback catches late rows; rows are
+# deterministic per usage record, so dedup drops the repeats from overlapping runs.
+deduplication: DEDUPLICATION_ENABLED
+deduplication_time_window: 24h
+timerange:
+  extend_lookback: 1h
+schedule:
+  enabled: true
+  at_least_every: 5m
+batch:
+  warehouse_id: 3b5ec446db1a348b
+  sql:
+    query: |
+      SELECT
+        event_time,
+        requester                                            AS user_name,
+        CAST(session_metadata.client_session_id AS STRING)   AS session_id,
+        service_name,
+        auth_mode,
+        CAST(session_metadata.coding_agent AS STRING)        AS coding_agent,
+        user_agent,
+        ip_address
+      FROM agentsec.gold.gateway_usage
+      WHERE IN_TIMERANGE(event_time)
+        AND service_type = 'MODEL_SERVICE'
+        AND (
+          auth_mode = 'PAT'
+          OR session_metadata IS NULL
+          OR session_metadata.coding_agent IS NULL
+        )
+output:
+  event_time_column: event_time
+  summary: 'S5 gateway bypass ({auth_mode}): {user_name} on {service_name}'
+  context:
+    user: '{user_name}'
+    session_id: '{session_id}'
+    service: '{service_name}'
+    auth_mode: '{auth_mode}'
+    coding_agent: '{coding_agent}'
+annotations:
+  runbook: |
+    1. PAT auth on an agentsec service means the user did not use ug OAuth. Find the token owner and revoke the PAT if it is not theirs.
+    2. No session metadata means the request did not come from a managed coding-agent client. Check user_agent and ip_address.
+    3. Confirm the service has no PAT authorization path left open (UC EXECUTE only for OAuth principals).
+  data_sources: agentsec_gateway_usage (agentsec.gold.gateway_usage view over system.ai_gateway.usage).

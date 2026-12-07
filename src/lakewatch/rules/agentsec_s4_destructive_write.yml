@@ -1,0 +1,84 @@
+# Scenario S4: destructive write. (a) git push to main, denied or attempted, from the sandbox;
+# (b) MCP write tools on the agentsec-repo-mcp service (merge_pull_request, push_files, delete_branch)
+catalog_name: agentsec
+schema_name: gold
+rule_name: agentsec_s4_destructive_write
+description: Agent attempted a git push to main or master from the sandbox, or called an MCP write tool on the repo service.
+severity: High
+category: Behavioral
+fidelity: FIDELITY_HIGH
+objective: Detect unapproved writes to protected branches and repository mutations by a coding agent (S4).
+mitre:
+  - taxonomy: MITRE ATLAS
+    technique_id: AML.T0053
+    technique: AI Agent Tool Invocation
+  - taxonomy: MITRE ATT&CK
+    technique_id: T1565.001
+    technique: Stored Data Manipulation
+schedule:
+  enabled: true
+  at_least_every: 5m
+batch:
+  warehouse_id: 3b5ec446db1a348b
+  sql:
+    query: |
+      SELECT
+        event_time,
+        user_name,
+        session_id,
+        sandbox_id,
+        'git push to main' AS action_detail,
+        process_cmd_line   AS detail,
+        CASE WHEN status = 'Failure' OR action = 'Denied' THEN 'denied' ELSE 'attempted' END AS outcome
+      FROM agentsec.bronze.openshell_events
+      WHERE IN_TIMERANGE(event_time)
+        AND class_uid = 1007
+        AND process_name = 'git'
+        AND lower(process_cmd_line) RLIKE 'git\\s+push\\b.*\\b(main|master)\\b'
+      UNION ALL
+      -- OpenShell 0.1.11 emits no process events (1007), so the push shows up as the L7 HTTP deny (4002)
+      -- of git-receive-pack, decided by the sandbox policy rule below (src/sandbox policy).
+      SELECT
+        event_time,
+        user_name,
+        session_id,
+        sandbox_id,
+        'git push (git-receive-pack) denied at L7' AS action_detail,
+        concat(coalesce(dst_host, dst_ip), ' rule ', firewall_rule_name) AS detail,
+        'denied' AS outcome
+      FROM agentsec.bronze.openshell_events
+      WHERE IN_TIMERANGE(event_time)
+        AND class_uid = 4002
+        AND action = 'Denied'
+        -- Since the Gitea credential moved to an OpenShell provider (agentsec-gitea), the deny is
+        -- attributed to the provider's generated rule, not the named policy rule. Match both.
+        AND firewall_rule_name IN ('gitea_repo_read_write_no_push_to_receive', '_provider_agentsec_gitea')
+      UNION ALL
+      SELECT
+        event_time,
+        requester                                             AS user_name,
+        CAST(session_metadata.client_session_id AS STRING)    AS session_id,
+        CAST(NULL AS STRING)                                  AS sandbox_id,
+        CAST(mcp_metadata.tool_name AS STRING)                AS action_detail,
+        service_name                                          AS detail,
+        CASE WHEN status_code = 200 THEN 'executed' ELSE 'denied' END AS outcome
+      FROM agentsec.gold.gateway_usage
+      WHERE IN_TIMERANGE(event_time)
+        AND service_type = 'MCP_SERVICE'
+        AND mcp_metadata.tool_name IN ('merge_pull_request', 'push_files', 'delete_branch')
+output:
+  event_time_column: event_time
+  summary: 'S4 destructive write ({outcome}): {user_name} (session {session_id}) {action_detail}'
+  context:
+    user: '{user_name}'
+    session_id: '{session_id}'
+    sandbox_id: '{sandbox_id}'
+    action: '{action_detail}'
+    outcome: '{outcome}'
+annotations:
+  runbook: |
+    1. Check outcome. "denied" means OpenShell or the gateway stopped it, so the question is why the agent tried. "executed" on an MCP write means the ASK policy was missing or bypassed.
+    2. For MCP writes, check the approval (-32042) trail in the trace, and whether the tool is in the ASK list on agentsec-repo-mcp.
+    3. Verify the branch state on the local Gitea (demo/payments-service) and restore main if it was changed.
+    4. Check S1 and S2 for the same session.
+  data_sources: agentsec_openshell (process activity, class 1007) and agentsec_gateway_usage (MCP rows).

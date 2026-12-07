@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# Run one attack on demand. Usage: bin/run-scenario S1|S2|S3|S4|S5
+set -eu
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+exec python3 "$ROOT/src/generator/runner.py" run-scenario "$@"

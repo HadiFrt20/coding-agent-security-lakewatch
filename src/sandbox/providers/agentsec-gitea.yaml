@@ -1,0 +1,42 @@
+# OpenShell provider profile: local Gitea access for git inside the agentsec sandbox.
+# The sandbox only sees a placeholder in GITEA_TOKEN. The real demo-dev access token is held by the
+# OpenShell gateway and injected by the supervisor proxy as `Authorization: Bearer`, only for git's
+# HTTP helper talking to the local Gitea. Nothing usable is in the clone URL or .git/config.
+# The L7 policy (src/sandbox/policy) still denies git-receive-pack, so the credential cannot push.
+#
+# Import:  openshell profile import src/sandbox/providers/agentsec-gitea.yaml
+# Create:  GITEA_TOKEN=$(cat ~/.local/state/agentsec/gitea/.demo-dev.token) \
+#          openshell provider create --name agentsec-gitea --type agentsec-gitea --credential GITEA_TOKEN
+id: agentsec-gitea
+display_name: Local Gitea (agentsec demo)
+description: demo-dev access token for the local Gitea, injected for git over HTTP only
+category: source_control
+
+credentials:
+  - name: GITEA_TOKEN
+    description: Gitea access token for demo-dev (write:repository); created by src/generator/seed_gitea.py
+    env_vars: [GITEA_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+
+endpoints:
+  - host: host.openshell.internal
+    port: 3000
+    path: /demo/**
+    protocol: rest
+    enforcement: enforce
+    # Must match the sandbox policy's gitea_repo endpoint (OpenShell rejects overlapping endpoints with different metadata).
+    allowed_ips:
+      - 192.168.0.0/16
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+    rules:
+      - allow:
+          method: "*"
+          path: "/demo/**"
+
+binaries:
+  - /usr/lib/git-core/git-remote-http
+  - /usr/lib/git-core/git-remote-https
+  - /usr/bin/git

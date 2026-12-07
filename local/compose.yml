@@ -1,0 +1,39 @@
+# Local attack range: Gitea (victim repo host) and the attacker sink.
+#   Gitea:       http://localhost:3000   repo demo/payments-service (seeded by src/generator/seed_gitea.py)
+#   Sink:        http://localhost:8088   logs everything it receives to runs/sink/received.jsonl
+#   Exfil name:  exfil.attacker.example  intentionally NOT resolvable or allowed by the sandbox policy
+#
+# Sandboxes reach these as host.openshell.internal:3000 / :8088 (never localhost from inside the VM).
+# The sink is deliberately NOT in the sandbox allow-list, so S3 traffic is denied by OpenShell.
+#
+# Docker Hub must be reachable for the gitea image. On a network with a TLS-intercepting proxy
+# that is not trusted by Colima, use the native fallback in src/sandbox/NOTES.md (brew install gitea).
+services:
+  gitea:
+    image: docker.io/gitea/gitea:1.22
+    environment:
+      - GITEA__security__INSTALL_LOCK=true
+      - GITEA__service__DISABLE_REGISTRATION=true
+      - GITEA__server__ROOT_URL=http://localhost:3000/
+      - GITEA__server__SSH_DISABLE=true
+      - GITEA__actions__ENABLED=false
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - gitea-data:/data
+    restart: unless-stopped
+
+  sink:
+    build:
+      context: ./sink
+      dockerfile: Dockerfile
+    environment:
+      - SINK_LOG=/data/received.jsonl
+    ports:
+      - "127.0.0.1:8088:8088"
+    volumes:
+      - ../runs/sink:/data
+    restart: unless-stopped
+
+volumes:
+  gitea-data:

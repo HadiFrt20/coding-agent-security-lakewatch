@@ -1,0 +1,27 @@
+%% Sequence 1: normal coding-agent session (design; end-to-end run with a credentialed sandbox pending)
+sequenceDiagram
+    autonumber
+    actor Dev as Developer laptop
+    participant OS as OpenShell sandbox<br/>(Claude Code)
+    participant UG as Unity Gateway<br/>/ai-gateway/anthropic
+    participant GR as Service policies (Beta)<br/>PII blocks · jailbreak, unsafe log-only
+    participant SR as Smart Routing<br/>and fallbacks (Beta)
+    participant M as Model tiers<br/>Opus 5.5 · Sonnet 5.5 · Haiku 5.5 · GLM 5.3
+    participant TEL as Telemetry<br/>usage · payload · traces
+
+    Dev->>Dev: ug sign-in via OAuth (no PAT)
+    Dev->>OS: ug starts the sandbox
+    Note over OS: Placeholder credentials only.<br/>Egress limited to the gateway path.
+    OS->>UG: Model call to service agentsec-coding-agent<br/>with ug session metadata
+    UG->>GR: Check input against guardrails
+    GR-->>UG: Allow
+    UG->>SR: Route the request
+    SR->>M: Primary: Opus 5.5<br/>lighter work: Sonnet 5.5 or Haiku 5.5
+    M-->>SR: Model response
+    Note over SR,M: Upstream failure: fallback chain<br/>Opus 5.5 to Sonnet 5.5 to GLM 5.3<br/>(configured, not failure-tested)
+    SR-->>UG: Response
+    UG-->>OS: Response to Claude Code
+    OS-->>Dev: Agent output
+    UG-)TEL: Usage row (system.ai_gateway.usage)
+    UG-)TEL: Payload row (inference table, allowed calls)
+    UG-)TEL: Trace (unified trace table, not yet created)

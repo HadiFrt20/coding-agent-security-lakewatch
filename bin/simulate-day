@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+# Run ~35 benign coding sessions plus the requested attacks at random times.
+# Usage: bin/simulate-day --duration 60m --attacks S1,S2,S3,S4,S5 [--benign 35]
+set -eu
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+exec python3 "$ROOT/src/generator/runner.py" simulate-day "$@"

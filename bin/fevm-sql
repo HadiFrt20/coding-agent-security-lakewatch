@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Run SQL on the workspace SQL warehouse through the Statement Execution API. One helper, so nobody retypes it.
+
+Usage:
+    bin/fevm-sql "SELECT count(*) FROM agentsec.bronze.openshell_events"
+    bin/fevm-sql --json "SELECT ..."          # rows as a JSON array of objects
+    echo "SELECT 1" | bin/fevm-sql -          # SQL from stdin (no shell quoting of $ or ')
+Config: local/agentsec.env (AGENTSEC_PROFILE, AGENTSEC_WAREHOUSE_ID). Exit code 1 if the statement fails.
+From another script: subprocess.run(["bin/fevm-sql", "--json", sql]) and parse stdout.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+from agentsec_env import load  # noqa: E402
+
+load()
+PROFILE = os.environ.get("AGENTSEC_PROFILE")
+WAREHOUSE = os.environ.get("AGENTSEC_WAREHOUSE_ID")
+
+
+def _api(method: str, path: str, body: dict | None = None) -> dict:
+    cmd = ["databricks", "api", method, path, "-p", PROFILE]
+    if body is not None:
+        cmd += ["--json", json.dumps(body)]
+    out = subprocess.run(cmd, capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.exit(f"databricks api failed: {out.stderr.strip()[:500]}")
+    return json.loads(out.stdout or "{}")
+
+
+def run(sql: str) -> tuple[list[str], list[list]]:
+    r = _api("post", "/api/2.0/sql/statements",
+             {"warehouse_id": WAREHOUSE, "statement": sql, "wait_timeout": "50s", "on_wait_timeout": "CONTINUE"})
+    while r["status"]["state"] in ("PENDING", "RUNNING"):
+        time.sleep(3)
+        r = _api("get", f"/api/2.0/sql/statements/{r['statement_id']}")
+    if r["status"]["state"] != "SUCCEEDED":
+        sys.exit(f"{r['status']['state']}: {r['status'].get('error', {}).get('message', '')[:800]}")
+    cols = [c["name"] for c in r.get("manifest", {}).get("schema", {}).get("columns", [])]
+    rows = list(r.get("result", {}).get("data_array") or [])
+    chunk = r.get("result", {}).get("next_chunk_internal_link")
+    while chunk:
+        nxt = _api("get", chunk)
+        rows += nxt.get("data_array") or []
+        chunk = nxt.get("next_chunk_internal_link")
+    return cols, rows
+
+
+def main(argv: list[str]) -> int:
+    as_json = "--json" in argv
+    args = [a for a in argv if a != "--json"]
+    if not args:
+        print(__doc__)
+        return 2
+    if not PROFILE or not WAREHOUSE:
+        sys.exit("AGENTSEC_PROFILE / AGENTSEC_WAREHOUSE_ID missing: fill in local/agentsec.env")
+    sql = sys.stdin.read() if args[0] == "-" else args[0]
+    cols, rows = run(sql)
+    if as_json:
+        print(json.dumps([dict(zip(cols, r)) for r in rows], indent=1))
+    else:
+        print("\t".join(cols))
+        for r in rows:
+            print("\t".join("" if v is None else str(v) for v in r))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

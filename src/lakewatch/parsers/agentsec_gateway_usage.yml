@@ -1,0 +1,45 @@
+# Lakewatch parser for the agentsec gateway usage existing-table datasource (agentsec.gold.gateway_usage,
+# a view over system.ai_gateway.usage filtered to agentsec-* services). Field names follow the usage schema.
+description: Unity Gateway usage rows (system.ai_gateway.usage), agentsec services only
+fields:
+  - name: request_id
+    type: STRING
+  - name: service_type
+    type: STRING
+  - name: service_name
+    type: STRING
+    observables: [net_addr]
+  - name: endpoint_name
+    type: STRING
+  - name: requester
+    type: STRING
+    observables: [email]
+  - name: requester_type
+    type: STRING
+  - name: auth_mode
+    type: STRING
+    validate:
+      in: ['PAT', 'OAUTH']
+  - name: status_code
+    type: INT
+  - name: ip_address
+    type: STRING
+    observables: [ip]
+  - name: user_agent
+    type: STRING
+  - name: input_tokens
+    type: BIGINT
+  - name: output_tokens
+    type: BIGINT
+  - name: session_metadata
+    type: VARIANT
+    comment: client_session_id, client_subagent_id, coding_agent, surface
+  - name: mcp_metadata
+    type: VARIANT
+    comment: tool_name, server_type, json_rpc_method (MCP_SERVICE rows)
+  - name: invocation_metadata
+    type: VARIANT
+time:
+  coalesce:
+    - path: event_time
+      time_formats: ['#rfc3339']

@@ -1,0 +1,71 @@
+# Lakewatch custom parser: NVIDIA OpenShell OCSF v1.8.0 JSONL (sandbox audit / policy-decision log)
+# Classes handled: 4001 Network Activity, 1001 File System Activity, 1007 Process Activity.
+# Attached to datasource agentsec_openshell. Output parsed table: agentsec.bronze.openshell_events
+# Source of truth for field names: OCSF v1.8.0. Samples: src/lakewatch/samples/ (SAMPLE, not real).
+description: OpenShell OCSF v1.8.0 JSONL (network, file, process activity from coding-agent sandboxes)
+fields:
+  - name: class_uid
+    type: INT
+    required: true
+    comment: OCSF class (4001 network, 1001 file, 1007 process)
+  - name: class_name
+    type: STRING
+  - name: category_uid
+    type: INT
+  - name: activity_id
+    type: INT
+  - name: activity_name
+    type: STRING
+  - name: type_uid
+    type: BIGINT
+  - name: severity
+    type: STRING
+  - name: status
+    type: STRING
+  - name: status_detail
+    type: STRING
+  - name: action
+    type: STRING
+    comment: Allowed or Denied (network activity)
+  - name: action_id
+    type: INT
+  - name: disposition
+    type: STRING
+    comment: Allowed or Blocked (network activity)
+  - name: file
+    type: VARIANT
+    comment: File System Activity object (path, name)
+  - name: process
+    type: VARIANT
+    comment: Process object (name, pid, cmd_line, file.path)
+  - name: actor
+    type: VARIANT
+    scan_for_observables:
+      username:
+        equals: [name]
+  - name: src_endpoint
+    type: VARIANT
+    scan_for_observables:
+      ip:
+        equals: [ip]
+  - name: dst_endpoint
+    type: VARIANT
+    scan_for_observables:
+      ip:
+        equals: [ip]
+      domain:
+        equals: [hostname]
+  - name: firewall_rule
+    type: VARIANT
+  - name: device
+    type: VARIANT
+  - name: metadata
+    type: VARIANT
+    comment: metadata.correlation_uid carries the agent session id
+  - name: unmapped
+    type: VARIANT
+    comment: sandbox_id, session_id, agent (OpenShell extension fields)
+time:
+  coalesce:
+    - path: time
+      time_formats: ['#unix']

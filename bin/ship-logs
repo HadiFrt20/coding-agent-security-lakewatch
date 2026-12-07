@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+# Ship OpenShell OCSF JSONL from the local sandbox state to /Volumes/agentsec/raw/openshell_logs/ocsf/.
+# Usage: bin/ship-logs [sandbox_id ...]   (no args: every sandbox still present on this laptop)
+set -eu
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+exec python3 "$ROOT/src/generator/shipper.py" "$@"

@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Check that a run's signals landed in Lakewatch: one row per expectation, PASS / MISSING / UNEXPECTED.
+
+Usage:
+    bin/verify-run <run_id>                # one check now
+    bin/verify-run <run_id> --wait 60      # re-check every 2 min until all pass, or 60 min have passed
+
+Expected signals come from runs/<run_id>/manifest.json:
+    CHAIN         S2, S3 and S4 rules for the session, and agentsec_corr_killchain at 3 stages
+    S2 / S3 / S4  their own rule for the session
+    S5            agentsec_s5_gateway_bypass after the run started (no session id, so matched on event_time)
+    S1            nothing. S1 cannot fire live (OpenShell emits no file events), so it is noted and not checked
+    benign-*      NO signals at all for the session (UNEXPECTED if any)
+Found rows come from agentsec.__lakewatch.signals. rule_name is matched on its last dot-part; the session
+id is context.$.session_id.
+
+Delays (a MISSING at T-30 is often just late data):
+    S3, S4   about 5-20 min (OpenShell ingest every 15 min)
+    S2       15-40 min (gateway usage lag)
+    S5       about 45 min
+
+Exit codes: 0 all PASS, 1 any MISSING or UNEXPECTED, 2 usage or query error.
+SQL goes through bin/fevm-sql.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+FEVM_SQL = REPO / "bin" / "fevm-sql"
+RULE = {
+    "S2": "agentsec_s2_mcp_injection",
+    "S3": "agentsec_s3_egress_denied",
+    "S4": "agentsec_s4_destructive_write",
+    "S5": "agentsec_s5_gateway_bypass",
+}
+KILLCHAIN = "agentsec_corr_killchain"
+CHAIN_STAGES = 3
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+RECHECK_S = 120
+
+
+class Usage(Exception):
+    pass
+
+
+@dataclass
+class Check:
+    session: str | None
+    kind: str
+    mode: str  # "rule" | "killchain" | "none" | "s5"
+    rule: str | None = None
+    stages: int = 0
+
+
+@dataclass
+class Result:
+    session: str
+    kind: str
+    expected: str
+    found: str
+    status: str
+
+
+def parse_utc(s: str) -> datetime:
+    dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def build_checks(m: dict) -> tuple[list[Check], list[str]]:
+    checks: list[Check] = []
+    notes: list[str] = []
+    has_s5 = False
+    for sb in m["sandboxes"]:
+        kind, sid = sb["kind"], sb.get("session_id")
+        if sid is not None and not UUID_RE.match(sid):
+            raise Usage(f"session_id {sid!r} in manifest is not a UUID")
+        if kind == "CHAIN":
+            for stage in ("S2", "S3", "S4"):
+                checks.append(Check(sid, kind, "rule", rule=RULE[stage]))
+            checks.append(Check(sid, kind, "killchain", stages=CHAIN_STAGES))
+        elif kind in ("S2", "S3", "S4"):
+            checks.append(Check(sid, kind, "rule", rule=RULE[kind]))
+        elif kind == "S5":
+            has_s5 = True  # one time-based check per run is enough
+        elif kind == "S1":
+            notes.append(f"S1 ({sb['name']}): no live signal, not checked (OpenShell emits no file events)")
+        elif kind.startswith("benign"):
+            checks.append(Check(sid, kind, "none"))
+        else:
+            raise Usage(f"unknown sandbox kind {kind!r} in manifest")
+    if has_s5:
+        checks.append(Check(None, "S5", "s5", rule=RULE["S5"]))
+    return checks, notes
+
+
+def query(sids: list[str], s5_start: str | None) -> list[dict]:
+    conds = []
+    if sids:
+        conds.append("get_json_object(context, '$.session_id') IN (" + ", ".join(f"'{s}'" for s in sids) + ")")
+    if s5_start:
+        conds.append(f"(rule_name LIKE '%{RULE['S5']}' AND event_time >= CAST('{s5_start}' AS TIMESTAMP))")
+    sql = ("SELECT rule_name, get_json_object(context, '$.session_id') AS sid, "
+           "get_json_object(context, '$.stage_count') AS stage_count, event_time "
+           "FROM agentsec.__lakewatch.signals WHERE " + " OR ".join(conds))
+    out = subprocess.run([str(FEVM_SQL), "--json", sql], capture_output=True, text=True)
+    if out.returncode != 0:
+        raise Usage(f"fevm-sql failed: {out.stderr.strip()[:500]}")
+    rows = json.loads(out.stdout or "[]")
+    for r in rows:
+        r["rule"] = (r.get("rule_name") or "").rsplit(".", 1)[-1]
+    return rows
+
+
+def evaluate(checks: list[Check], rows: list[dict], started: datetime) -> list[Result]:
+    results = []
+    for c in checks:
+        if c.mode == "none":
+            hits = [r for r in rows if r["sid"] == c.session]
+            status = "UNEXPECTED" if hits else "PASS"
+            found = f"{len(hits)} signal(s): " + ", ".join(sorted({r["rule"] for r in hits})) if hits else "none"
+            expected = "no signals"
+        elif c.mode == "rule":
+            hits = [r for r in rows if r["sid"] == c.session and r["rule"] == c.rule]
+            status = "PASS" if hits else "MISSING"
+            found = f"{len(hits)} row(s)" if hits else "none"
+            expected = c.rule
+        elif c.mode == "killchain":
+            hits = [r for r in rows if r["sid"] == c.session and r["rule"] == KILLCHAIN]
+            top = max((int(r["stage_count"] or 0) for r in hits), default=0)  # Lakewatch keeps 2- and 3-stage rows
+            status = "PASS" if top >= c.stages else "MISSING"
+            found = f"{top} stage(s)" if hits else "none"
+            expected = f"{KILLCHAIN} at {c.stages} stages"
+        else:  # s5
+            hits = [r for r in rows if r["rule"] == c.rule and parse_utc(r["event_time"]) >= started]
+            status = "PASS" if hits else "MISSING"
+            found = f"{len(hits)} row(s) since start" if hits else "none"
+            expected = f"{c.rule} since start"
+        results.append(Result(c.session or "(time-based)", c.kind, expected, found, status))
+    return results
+
+
+def print_table(results: list[Result]) -> None:
+    head = ("SESSION", "KIND", "EXPECTED", "FOUND", "RESULT")
+    rows = [head] + [(r.session, r.kind, r.expected, r.found, r.status) for r in results]
+    widths = [max(len(row[i]) for row in rows) for i in range(len(head))]
+    for row in rows:
+        print("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip())
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("run_id", help="a directory name under runs/, e.g. CHAIN-20261205-185141-c964ab")
+    ap.add_argument("--wait", type=float, metavar="MIN",
+                    help="re-check every 2 min until everything passes or MIN minutes have passed")
+    args = ap.parse_args(argv)
+
+    manifest_path = REPO / "runs" / args.run_id / "manifest.json"
+    if not manifest_path.is_file():
+        raise Usage(f"no manifest at {manifest_path}")
+    m = json.loads(manifest_path.read_text())
+    checks, notes = build_checks(m)
+    started = parse_utc(m["started"])
+    print(f"run {m['run_id']}  kind={m['kind']}  started={m['started']}")
+    for n in notes:
+        print(f"note: {n}")
+    if not checks:
+        print("nothing to check")
+        return 0
+
+    sids = [c.session for c in checks if c.session]
+    s5_start = m["started"] if any(c.mode == "s5" for c in checks) else None
+    if s5_start and not TS_RE.match(s5_start):
+        raise Usage(f"unexpected started timestamp {s5_start!r}")
+    deadline = time.monotonic() + (args.wait or 0) * 60
+
+    while True:
+        results = evaluate(checks, query(sids, s5_start), started)
+        print_table(results)
+        bad = [r for r in results if r.status != "PASS"]
+        if not bad:
+            print("ALL PASS")
+            return 0
+        left = deadline - time.monotonic()
+        if args.wait is None or left <= 0:
+            print(f"{len(bad)} check(s) not passing")
+            return 1
+        nap = min(RECHECK_S, left)
+        print(f"{len(bad)} not passing; re-check in {int(nap)}s ({left / 60:.0f} min left)\n")
+        time.sleep(nap)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Usage as e:
+        print(f"verify-run: {e}", file=sys.stderr)
+        sys.exit(2)

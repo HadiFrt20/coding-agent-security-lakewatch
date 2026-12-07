@@ -1,0 +1,34 @@
+%% Layered architecture: prevent, detect, alert (simplified; runtime is the OpenShell MicroVM driver, verified)
+flowchart TB
+    subgraph L1["L1 Identity and access"]
+        id1["OAuth via ug, no PATs"]
+        id2["UC EXECUTE on model and MCP services"]
+    end
+    subgraph L2["L2 Sandbox runtime (OpenShell, MicroVM on macOS)"]
+        sb1["Claude Code, placeholder credentials only"]
+        sb2["Filesystem policy, Landlock"]
+        sb3["Egress policy, default deny"]
+        sb4["L7 policy, git push to main denied"]
+    end
+    subgraph L3["L3 Gateway (Unity Gateway)"]
+        gw1["Model service agentsec-coding-agent"]
+        gw2["Guardrails (Beta): PII blocks; jailbreak, unsafe log-only"]
+        gw3["Smart Routing and fallbacks (Beta)"]
+        gw4["MCP services: ALLOW read, ASK write"]
+        gw5["Rate limits and daily budget"]
+    end
+    subgraph L4["L4 Telemetry (Unity Catalog)"]
+        t1["OCSF JSON Lines on a UC Volume"]
+        t2["system.ai_gateway.usage and payload table"]
+        t3["Unified trace table (not yet created)"]
+    end
+    subgraph L5["L5 Detection (Lakewatch)"]
+        d1["One rule per scenario, S1 to S5"]
+        d2["Correlation rule reads the signals view"]
+    end
+    subgraph L6["L6 Response and governance"]
+        r1["agentsec-soc App pulls alerts every 30 s"]
+        r2["alert_deliveries table"]
+        r3["Governance dashboard and Insights (Beta)"]
+    end
+    L1 --> L2 --> L3 --> L4 --> L5 --> L6

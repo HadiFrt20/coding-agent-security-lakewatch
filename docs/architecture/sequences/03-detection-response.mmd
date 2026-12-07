@@ -1,0 +1,29 @@
+%% Sequence 3: detection and response (alerts are pulled by the App; verified live 2026-12-05)
+sequenceDiagram
+    autonumber
+    participant SB as OpenShell sandbox
+    participant SH as Shipper
+    participant VOL as UC Volume<br/>raw/openshell_logs/ocsf
+    participant DS as Lakewatch datasource<br/>agentsec_openshell (Auto Loader)
+    participant P as Parser<br/>agentsec_openshell_ocsf
+    participant GU as agentsec.gold.gateway_usage<br/>(datasource pending)
+    participant R as Stage rules S1 to S5<br/>(5-minute schedule)
+    participant SIG as Signals view<br/>agentsec.__lakewatch.signals
+    participant C as Correlation rule<br/>agentsec_corr_killchain
+    participant AL as Lakewatch alert<br/>Critical
+    participant APP as agentsec-soc App<br/>poller, every 30 s
+    participant DL as agentsec.gold.alert_deliveries
+    participant DB as Governance dashboard
+
+    SB->>SH: OCSF v1.8.0 JSON Lines (supervisor log)
+    SH->>VOL: One JSONL file per sandbox
+    VOL->>DS: New files picked up
+    DS->>P: Raw rows
+    P->>R: Parsed events
+    GU->>R: Gateway usage rows (S4 MCP write tools, S5 bypass)
+    R->>SIG: Stage signals with user, session and ATLAS ID
+    SIG->>C: Correlation reads signals, not raw events
+    C->>AL: Two or more distinct stages, same session, within 30 min
+    APP->>SIG: Poll for new alert_ids (no webhook: Apps need OAuth)
+    APP->>DL: Insert delivery row
+    DL->>DB: Governance panels read deliveries
