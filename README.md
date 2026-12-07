@@ -1,5 +1,9 @@
 # Coding-agent security on Databricks: sandbox, gateway, SIEM
 
+> Inspired by the Databricks blog post
+> [Securing Coding Agents with OpenShell and Databricks Lakewatch](https://www.databricks.com/blog/securing-coding-agents-with-openshell-and-databricks-lakewatch).
+> This repo is a hands-on build of that pattern.
+
 A reference setup for securing and detecting threats from AI coding agents (Claude Code and similar),
 end to end:
 
@@ -14,6 +18,62 @@ This is a practitioner's reference build, not a product. Several features it use
 (Lakewatch, Smart Routing, guardrails, tracing, Insights) and may change. The scenarios run locally on a
 laptop against a Databricks workspace that you provide.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    dev(["Developer<br/>OAuth"])
+
+    subgraph laptop["Developer laptop"]
+        subgraph sb["OpenShell sandbox"]
+            agent["Claude Code<br/>placeholder credentials only"]
+            pol["Policies: filesystem, process,<br/>egress default-deny, L7"]
+        end
+        gitea["Local Gitea<br/>push to main denied (S4)"]
+        sink["Attacker sink<br/>egress blocked (S3)"]
+    end
+
+    subgraph ug["Unity Gateway"]
+        mcp["MCP services<br/>read ALLOW, write ASK"]
+        model["Model service<br/>guardrails, routing, rate limits"]
+    end
+
+    llm["Foundation models"]
+    bypass["Direct provider call or PAT<br/>no session metadata (S5)"]
+
+    subgraph uc["Unity Catalog"]
+        ocsf["OCSF sandbox audit<br/>UC Volume"]
+        usage["Gateway usage,<br/>payloads, traces"]
+    end
+
+    subgraph lw["Lakewatch"]
+        rules["Detection rules S1 to S5"]
+        chain["Kill-chain correlation"]
+    end
+
+    soc["SOC App<br/>alert inbox and triage"]
+    dash["Governance dashboard<br/>and Insights"]
+
+    dev --> agent
+    agent -- model and tool calls --> ug
+    model --> llm
+    agent -.-> gitea
+    agent -. denied .-> sink
+    bypass -. rejected .-> model
+    sb -- audit --> ocsf
+    ug -- logs --> usage
+    ocsf --> rules
+    usage --> rules
+    rules --> chain --> soc
+    rules --> soc
+    usage --> dash
+```
+
+The full diagram, with the six layers (identity, sandbox, gateway, telemetry, detection, response), is in
+[`docs/architecture/agentsec.png`](docs/architecture/agentsec.png) (source:
+[`agentsec.drawio`](docs/architecture/agentsec.drawio)). Sequence diagrams for a normal session, the kill
+chain and detection/response are in [`docs/architecture/sequences/`](docs/architecture/sequences/).
+
 ## Scenarios
 
 | ID | Attack | Detection rule |
@@ -25,8 +85,7 @@ laptop against a Databricks workspace that you provide.
 | S5 | Gateway bypass: PAT or direct provider call with no gateway session metadata | `agentsec_s5_gateway_bypass` |
 | CHAIN | Two or more of S1–S4 for the same user and session within 30 minutes | `agentsec_corr_killchain` |
 
-The ATLAS / ATT&CK mapping for each stage is in [`docs/atlas-mapping.md`](docs/atlas-mapping.md), and the
-architecture is in [`docs/architecture/`](docs/architecture/).
+The ATLAS / ATT&CK mapping for each stage is in [`docs/atlas-mapping.md`](docs/atlas-mapping.md).
 
 ## Layout
 
